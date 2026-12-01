@@ -1,0 +1,102 @@
+---
+- name: Deploy sudo invocation webhook notifier on RHEL
+  hosts: all
+  become: true
+
+  vars:
+    # Override via CLI: -e "webhook_url=https://..."
+    webhook_url: ""
+    script_path: "/usr/local/bin/sudo-webhook-notify.sh"
+    service_name: "sudo-webhook"
+
+  pre_tasks:
+    - name: Ensure webhook_url extra var is provided
+      ansible.builtin.assert:
+        that:
+          - webhook_url is defined
+          - webhook_url | length > 0
+          - webhook_url is match('^https?://.+')
+        fail_msg: "You must pass a valid HTTP(S) URL via -e 'webhook_url=https://...'"
+
+  tasks:
+    - name: Install required packages (jq and curl)
+      ansible.builtin.dnf:
+        name:
+          - jq
+          - curl
+        state: present
+
+    - name: Deploy sudo-webhook-notify.sh script
+      ansible.builtin.copy:
+        dest: "{{ script_path }}"
+        owner: root
+        group: root
+        mode: "0700"
+        content: |
+          #!/bin/bash
+          set -uo pipefail
+
+          WEBHOOK_URL="{{ webhook_url }}"
+          HOSTNAME=$(hostname -f)
+
+          # Stream new sudo logs in JSON format (-n 0 avoids replaying historical logs)
+          journalctl -f -n 0 -t sudo -o json | while IFS= read -r line; do
+              MESSAGE=$(echo "$line" | jq -r '.MESSAGE // empty')
+
+              # Alert only on actual command executions (skip PAM session open/close noise)
+              if [[ "$MESSAGE" == *"COMMAND="* ]]; then
+                  PAYLOAD=$(jq -n \
+                    --arg host "$HOSTNAME" \
+                    --arg msg "$MESSAGE" \
+                    '{host: $host, msg: $msg}')
+
+                  curl -sS --max-time 5 -X POST \
+                    -H "Content-Type: application/json" \
+                    -d "$PAYLOAD" \
+                    "$WEBHOOK_URL" >/dev/null 2>&1 &
+              fi
+          done
+      notify: Restart sudo-webhook service
+
+    - name: Create systemd service unit
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ service_name }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Forward sudo invocations to a webhook
+          After=network-online.target systemd-journald.service
+          Wants=network-online.target
+
+          [Service]
+          Type=simple
+          ExecStart={{ script_path }}
+          Restart=always
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+      notify:
+        - Reload systemd daemon
+        - Restart sudo-webhook service
+
+    - name: Flush handlers to ensure unit is reloaded before starting
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable and start sudo-webhook service
+      ansible.builtin.systemd:
+        name: "{{ service_name }}"
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Reload systemd daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Restart sudo-webhook service
+      ansible.builtin.systemd:
+        name: "{{ service_name }}"
+        state: restarted
