@@ -1,0 +1,45 @@
+---
+- name: Forward EDA event to Google Chat webhook
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    # Override via AAP Job Template Survey, Extra Vars, or custom Credential
+    gchat_webhook_url: ""
+
+  pre_tasks:
+    - name: Validate Google Chat webhook URL is provided
+      ansible.builtin.assert:
+        that:
+          - gchat_webhook_url is defined
+          - gchat_webhook_url | length > 0
+          - gchat_webhook_url is match('^https://chat\.googleapis\.com/v1/spaces/.+')
+        fail_msg: "Provide a valid Google Chat webhook URL via the 'gchat_webhook_url' extra variable."
+
+  tasks:
+    - name: Extract EDA event payload safely
+      ansible.builtin.set_fact:
+        eda_event: "{{ ansible_eda.event | default({'info': 'No ansible_eda.event payload found'}) }}"
+
+    - name: Format event into readable Google Chat text
+      ansible.builtin.set_fact:
+        chat_message: |
+          *EDA Event Alert*
+          *Host:* `{{ eda_event.payload.host | default(eda_event.host | default('unknown')) }}`
+          *Message:* {{ eda_event.payload.msg | default(eda_event.msg | default('See raw payload below')) }}
+
+          *Raw Event Data:*
+          ```
+          {{ eda_event | to_nice_json }}
+          ```
+
+    - name: Send POST request to Google Chat webhook
+      ansible.builtin.uri:
+        url: "{{ gchat_webhook_url }}"
+        method: POST
+        body_format: json
+        body:
+          text: "{{ chat_message }}"
+        status_code: [200]
+      register: gchat_response
