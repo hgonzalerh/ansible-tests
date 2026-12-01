@@ -1,6 +1,6 @@
 ---
 - name: Deploy sudo invocation webhook notifier on RHEL
-  hosts: all
+  hosts: aws_rhel
   become: true
 
   vars:
