@@ -1,0 +1,17 @@
+---
+- name: Listen for sudo webhook events and notify Google Chat
+  hosts: all
+
+  sources:
+    - ansible.eda.webhook:
+        host: 0.0.0.0
+        port: 5000
+
+  rules:
+    - name: Always trigger Automation Controller job template on webhook receipt
+      condition: event.payload is defined
+      action:
+        run_job_template:
+          name: "Notify Google Chat on Event"
+          organization: "Ansible Product Demos (APD)"
+          
